@@ -26,7 +26,7 @@ button{border:0;border-radius:13px;padding:14px 16px;font-size:16px;font-weight:
 .del{float:right;background:#fdecec;color:#a11;padding:7px 10px;font-size:13px;border-radius:9px}
 .empty{color:var(--mut);text-align:center;padding:18px 0}
 .note{font-size:13px;color:var(--mut);line-height:1.5}
-nav{position:fixed;left:0;right:0;bottom:0;background:#fff;border-top:1px solid var(--line);display:grid;grid-template-columns:1fr 1fr 1fr;padding:8px max(12px,env(safe-area-inset-left)) calc(8px + env(safe-area-inset-bottom))}
+nav{position:fixed;left:0;right:0;bottom:0;background:#fff;border-top:1px solid var(--line);display:grid;grid-template-columns:1fr 1fr 1fr 1fr;padding:8px max(12px,env(safe-area-inset-left)) calc(8px + env(safe-area-inset-bottom))}
 nav button{background:transparent;color:var(--mut);font-size:13px;padding:10px 4px}nav button.on{color:var(--navy);background:#f3ead2}
 .hidden{display:none}
 @media(max-width:520px){.row{grid-template-columns:1fr}.stats{gap:7px}.stat{padding:11px 5px}}
@@ -54,12 +54,16 @@ nav button{background:transparent;color:var(--mut);font-size:13px;padding:10px 4
 
 <section id="view-log" class="card hidden"><h2>Breakage log</h2><div id="list"></div></section>
 
+<section id="view-totals" class="card hidden"><h2>Monthly totals</h2>
+<label>Month</label><input type="month" id="monthPick">
+<div id="totals"></div></section>
+
 <section id="view-share" class="card hidden"><h2>Send / share</h2>
 <p class="note">One shared record for Ahmed and all staff. Everyone who opens this application sees the same log, and new entries appear for everyone within seconds. No loading data by hand.</p>
 <div class="actions"><button class="gold" id="exportBtn">Export CSV</button><button class="ghost" id="copyBtn">Copy summary</button></div>
 <p class="note" id="msg"></p></section>
 </main>
-<nav><button data-view="add" class="on">＋ Add</button><button data-view="log">☰ Log</button><button data-view="share">↗ Share</button></nav>
+<nav><button data-view="add" class="on">＋ Add</button><button data-view="log">☰ Log</button><button data-view="totals">Σ Totals</button><button data-view="share">↗ Share</button></nav>
 <script>
 const OUTLETS=["Nara","Tamra Café","Sky5 Café","Banquet","Blu Club House","Room Service","Events","Shisha Outlet"];
 const ITEMS={
@@ -69,7 +73,7 @@ const ITEMS={
 "Other":["Tray","Ice Bucket","Bottle Opener","Corkscrew","Menu Holder","Table Number Stand","Candle Holder","Other Item"]};
 const $=id=>document.getElementById(id);
 const DB="https://daily-breakage-tracker-default-rtdb.firebaseio.com"; let entries=[];
-async function loadShared(){try{const r=await fetch(DB+"/breakage.json"); const d=await r.json(); entries=d?Object.entries(d).map(([k,v])=>({...v,_key:k})):[]; render()}catch(e){}} loadShared(); setInterval(loadShared,15000);
+async function loadShared(){try{const r=await fetch(DB+"/breakage.json"); const d=await r.json(); entries=d?Object.entries(d).map(([k,v])=>({...v,_key:k})):[]; render(); if(window.renderTotals)renderTotals()}catch(e){}} loadShared(); setInterval(loadShared,15000);
 function fill(sel,vals){sel.innerHTML=vals.map(v=>`<option>${v}</option>`).join("")}
 fill($("outlet"),OUTLETS); fill($("classification"),Object.keys(ITEMS));
 function syncItems(){fill($("item"),ITEMS[$("classification").value])}
@@ -92,7 +96,7 @@ $("form").onsubmit=e=>{e.preventDefault();
  const entry={id:Date.now().toString(),date:$("date").value,time:new Date().toTimeString().slice(0,5),outlet:$("outlet").value,classification:$("classification").value,item:$("item").value,qty:+$("qty").value,cost:+($("cost").value||0),reason:$("reason").value.trim(),by:$("by").value.trim()};
  localStorage.setItem("aylaBreakageBy",entry.by); save(entry);
  $("reason").value=""; $("qty").value=1; alert("Saved ✓"); show("log");};
-function show(v){["add","log","share"].forEach(x=>$("view-"+x).classList.toggle("hidden",x!==v));
+function show(v){["add","log","totals","share"].forEach(x=>$("view-"+x).classList.toggle("hidden",x!==v));
  document.querySelectorAll("nav button").forEach(b=>b.classList.toggle("on",b.dataset.view===v)); window.scrollTo(0,0)}
 document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>show(b.dataset.view));
 $("exportBtn").onclick=()=>{
@@ -107,5 +111,16 @@ $("copyBtn").onclick=async()=>{
  const text=`Daily Breakage — ${today}\n`+(t.length?t.map(e=>`${e.outlet}: ${e.qty} × ${esc(e.item)} (${e.classification}) — ${e.by}`).join("\n"):"No breakage recorded today.");
  try{await navigator.clipboard.writeText(text);$("msg").textContent="Summary copied ✓ Paste it in WhatsApp or email."}
  catch(e){$("msg").textContent=text}};
+$("monthPick").value=new Date().toISOString().slice(0,7);
+$("monthPick").onchange=renderTotals;
+function renderTotals(){
+ const m=$("monthPick").value||new Date().toISOString().slice(0,7);
+ const rows=entries.filter(e=>(e.date||"").startsWith(m));
+ if(!rows.length){$("totals").innerHTML='<div class="empty">No breakage in this month yet.</div>';return}
+ const byItem={},byCat={},byOutlet={};
+ rows.forEach(e=>{byItem[e.item]=(byItem[e.item]||0)+e.qty;byCat[e.classification]=(byCat[e.classification]||0)+e.qty;byOutlet[e.outlet]=(byOutlet[e.outlet]||0)+e.qty});
+ const block=(title,obj)=>`<h2 style="margin-top:18px">${title}</h2>`+Object.entries(obj).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`<div class="entry"><b>${v} × ${esc(k)}</b></div>`).join("");
+ $("totals").innerHTML=block("Total by item — all outlets",byItem)+block("Total by category",byCat)+block("Total by outlet",byOutlet);
+}
 render();
 </script></body></html>
