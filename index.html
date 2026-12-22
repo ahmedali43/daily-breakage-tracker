@@ -113,6 +113,10 @@
         <button type="button" id="pwa-install-btn" class="hidden shrink-0 items-center gap-1 rounded-full px-3 py-1.5 text-xs font-bold shadow-sm transition-transform active:scale-95" style="background: rgba(201,162,39,0.2); border: 1px solid var(--gold); color: var(--gold); min-height: 2.1rem;" aria-label="Install app on phone">
           <span>Install</span>
         </button>
+        <button type="button" id="sync-status-btn" class="inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs font-semibold transition-transform active:scale-95" style="background: rgba(255,255,255,0.12); color: var(--navy-text); min-height: 2.1rem;" aria-label="Team sync settings">
+          <span id="sync-dot" class="h-2 w-2 rounded-full" style="background: #94a3b8;"></span>
+          <span id="sync-label">Local</span>
+        </button>
         <div class="shrink-0 text-right" id="header-today-wrap">
           <p id="header-today-count" class="font-display text-2xl font-bold leading-none tabular-nums" style="color: var(--gold);">0</p>
           <p class="text-xs uppercase tracking-wide" style="color: var(--navy-muted);">today</p>
@@ -153,6 +157,24 @@
         </button>
       </div>
     </nav>
+
+    <!-- Team Sync Modal (Supabase Multi-Device Sync) -->
+    <div id="sync-modal" role="dialog" aria-modal="true" aria-label="Team Sync" class="fixed inset-0 z-[70] hidden items-end sm:items-center justify-center p-3 sm:p-4" style="background: rgba(8, 20, 38, 0.72);">
+      <div class="dbt-sheet flex max-h-[90vh] w-full max-w-md flex-col rounded-[var(--radius)] border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] shadow-2xl overflow-hidden">
+        <div class="flex items-start justify-between gap-3 border-b border-[var(--border)] px-4 py-3.5" style="background: var(--navy); color: var(--navy-text);">
+          <div class="min-w-0">
+            <h2 class="font-display text-lg font-bold leading-tight">Team Sync</h2>
+            <p class="mt-0.5 text-xs" style="color: var(--navy-muted);">Share the same live breakage log across every staff phone.</p>
+          </div>
+          <button type="button" id="sync-modal-close" aria-label="Close team sync" class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-bold" style="background: rgba(255,255,255,0.14); min-height: 2.25rem;">✕</button>
+        </div>
+        <div class="flex border-b border-[var(--border)] bg-[var(--content)] px-2 pt-2 gap-1">
+          <button type="button" id="sync-tab-connect" class="flex-1 rounded-t-lg px-3 py-2 text-xs font-bold" style="min-height: 2.25rem;">Connect &amp; Share</button>
+          <button type="button" id="sync-tab-setup" class="flex-1 rounded-t-lg px-3 py-2 text-xs font-bold" style="min-height: 2.25rem;">Supabase Setup SQL</button>
+        </div>
+        <div id="sync-modal-body" class="flex-1 overflow-y-auto p-4 space-y-3.5"></div>
+      </div>
+    </div>
 
     <!-- Install on Phone modal -->
     <div id="install-modal" role="dialog" aria-modal="true" aria-label="Install Daily Breakage Tracker" class="fixed inset-0 z-[70] hidden items-end sm:items-center justify-center p-4" style="background: rgba(8, 20, 38, 0.72);">
@@ -427,15 +449,167 @@
       }
 
       /* ---------------- State ---------------- */
+      const SYNC_CONFIG_KEY = "dbt-sync-config-v1";
+      const SYNC_QUEUE_KEY = "dbt-sync-queue-v1";
+      const SYNC_META_KEY = "dbt-sync-meta-v1";
+      const SETUP_SQL = `-- Daily Breakage Tracker — Supabase Setup SQL
+-- Run this once in your Supabase Dashboard: SQL Editor -> New query -> Run
+--
+-- How security works:
+-- 1. Row Level Security (RLS) is enabled on breakage_entries.
+-- 2. Every request from the app sends an \`x-team-code\` header.
+-- 3. Staff only read/write rows matching their exact Team Code (>= 4 chars),
+--    so random visitors without the Team Code cannot read or alter your logs.
+-- 4. Deletes use \`deleted_at\` soft-delete tombstones so deletions sync to every phone.
+
+create table if not exists public.breakage_entries (
+  id text primary key,
+  team_code text not null check (char_length(team_code) >= 4 and char_length(team_code) <= 64),
+  date text not null check (date ~ '^\\d{4}-\\d{2}-\\d{2}$'),
+  outlet text not null check (outlet in (
+    'Nara',
+    'Tamra Café',
+    'Sky5 Café',
+    'Banquet',
+    'Blu Club House',
+    'Room Service',
+    'Events',
+    'Shisha Outlet'
+  )),
+  item_name text not null check (char_length(trim(item_name)) between 1 and 120),
+  category text not null check (category in ('glassware', 'china', 'cutlery', 'other')),
+  quantity integer not null check (quantity between 1 and 10000),
+  unit_cost numeric(12, 2) check (unit_cost is null or (unit_cost >= 0 and unit_cost <= 10000000)),
+  reason text check (reason is null or char_length(reason) <= 500),
+  reported_by text check (reported_by is null or char_length(reported_by) <= 80),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  deleted_at timestamptz
+);
+
+create index if not exists idx_breakage_team_date
+  on public.breakage_entries (team_code, date desc, created_at desc)
+  where deleted_at is null;
+
+-- Helper reading the x-team-code request header sent by the app
+create or replace function public.request_team_code()
+returns text
+language sql
+stable
+as $$
+  select nullif(trim(coalesce(
+    (current_setting('request.headers', true)::json ->> 'x-team-code'),
+    ''
+  )), '');
+$$;
+
+-- Enable Row Level Security
+alter table public.breakage_entries enable row level security;
+
+-- Clean up old policies if re-running this script
+drop policy if exists "team_select_breakage" on public.breakage_entries;
+drop policy if exists "team_insert_breakage" on public.breakage_entries;
+drop policy if exists "team_update_breakage" on public.breakage_entries;
+drop policy if exists "team_delete_breakage" on public.breakage_entries;
+
+-- Allow only callers presenting the matching x-team-code header
+create policy "team_select_breakage"
+  on public.breakage_entries
+  for select
+  to anon, authenticated
+  using (team_code = public.request_team_code());
+
+create policy "team_insert_breakage"
+  on public.breakage_entries
+  for insert
+  to anon, authenticated
+  with check (team_code = public.request_team_code());
+
+create policy "team_update_breakage"
+  on public.breakage_entries
+  for update
+  to anon, authenticated
+  using (team_code = public.request_team_code())
+  with check (team_code = public.request_team_code());
+
+-- Explicit table grants for API roles
+grant usage on schema public to anon, authenticated;
+grant select, insert, update on public.breakage_entries to anon, authenticated;
+grant execute on function public.request_team_code() to anon, authenticated;`;
+
+      function genId() {
+        try {
+          if (window.crypto && typeof window.crypto.randomUUID === "function") {
+            return window.crypto.randomUUID();
+          }
+        } catch {}
+        return "e-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+      }
+
+      function normalizeEntry(e) {
+        return { ...e, id: String(e.id) };
+      }
+
+      function loadSyncConfig() {
+        try {
+          const raw = safeGet(SYNC_CONFIG_KEY);
+          if (!raw) return null;
+          const parsed = JSON.parse(raw);
+          if (parsed && parsed.url && parsed.key && parsed.teamCode) return parsed;
+        } catch {}
+        return null;
+      }
+
+      function loadSyncQueue() {
+        try {
+          const raw = safeGet(SYNC_QUEUE_KEY);
+          if (!raw) return [];
+          const parsed = JSON.parse(raw);
+          return Array.isArray(parsed) ? parsed : [];
+        } catch {
+          return [];
+        }
+      }
+
+      function loadSyncMeta() {
+        try {
+          const raw = safeGet(SYNC_META_KEY);
+          return raw ? JSON.parse(raw) : { lastSyncedAt: null };
+        } catch {
+          return { lastSyncedAt: null };
+        }
+      }
+
+      function saveSyncConfig(cfg) {
+        if (!cfg) {
+          try { window.localStorage.removeItem(SYNC_CONFIG_KEY); } catch {}
+        } else {
+          safeSet(SYNC_CONFIG_KEY, JSON.stringify(cfg));
+        }
+      }
+
+      function saveSyncQueue(q) {
+        safeSet(SYNC_QUEUE_KEY, JSON.stringify(q));
+      }
+
+      function saveSyncMeta(m) {
+        safeSet(SYNC_META_KEY, JSON.stringify(m));
+      }
+
       function loadEntries() {
         const raw = safeGet(STORAGE_KEY);
         if (raw) {
           try {
             const parsed = JSON.parse(raw);
-            if (Array.isArray(parsed)) return parsed;
+            if (Array.isArray(parsed)) return parsed.map(normalizeEntry);
           } catch {}
         }
-        const seeded = buildSampleEntries();
+        // If already opening a #sync= team link, start empty so demo rows never mix with real team records
+        if (location.hash && location.hash.startsWith("#sync=")) {
+          safeSet(SAMPLE_FLAG_KEY, "0");
+          return [];
+        }
+        const seeded = buildSampleEntries().map(normalizeEntry);
         safeSet(STORAGE_KEY, JSON.stringify(seeded));
         safeSet(SAMPLE_FLAG_KEY, "1");
         return seeded;
@@ -476,16 +650,34 @@
         formReason: "",
         formReportedBy: safeGet("breakage-reported-by"),
         formError: "",
+        // Team sync state
+        syncConfig: loadSyncConfig(),
+        syncQueue: loadSyncQueue(),
+        syncMeta: loadSyncMeta(),
+        syncStatus: loadSyncConfig() ? "idle" : "local", // local | idle | syncing | synced | offline | error
+        syncError: "",
+        syncInFlight: false,
+        syncModalOpen: false,
+        syncTab: "connect",
+        syncDraftUrl: (loadSyncConfig() || {}).url || "",
+        syncDraftKey: (loadSyncConfig() || {}).key || "",
+        syncDraftTeam: (loadSyncConfig() || {}).teamCode || "",
+        syncFormMsg: "",
+        syncFormErr: "",
       };
 
       function sortEntries(list) {
-        return [...list].sort((a, b) => (a.date === b.date ? b.id - a.id : a.date < b.date ? 1 : -1));
+        return [...list].sort((a, b) => {
+          if (a.date !== b.date) return a.date < b.date ? 1 : -1;
+          const ca = a.createdAt || "";
+          const cb = b.createdAt || "";
+          if (ca !== cb) return ca < cb ? 1 : -1;
+          return String(b.id).localeCompare(String(a.id));
+        });
       }
 
       function nextEntryId() {
-        let max = 0;
-        for (const e of state.entries) if (e.id > max) max = e.id;
-        return max + 1;
+        return genId();
       }
 
       /* ---------------- Toast & Undo ---------------- */
@@ -512,9 +704,11 @@
           const btn = document.getElementById("toast-undo-btn");
           if (btn) btn.addEventListener("click", () => {
             if (state.lastDeleted) {
-              state.entries = sortEntries([state.lastDeleted, ...state.entries]);
+              const restored = { ...state.lastDeleted, updatedAt: new Date().toISOString() };
+              state.entries = sortEntries([restored, ...state.entries]);
               state.lastDeleted = null;
               persistEntries();
+              enqueueSyncUpsert(restored);
               hideToast();
               render();
             }
@@ -645,10 +839,10 @@
                 ${entry.reportedBy ? `<p class="text-xs text-[var(--muted-foreground)]">Reported by ${escapeHtml(entry.reportedBy)}</p>` : ""}
               </div>
               <div class="flex shrink-0 gap-1.5">
-                <button type="button" data-action="edit-entry" data-id="${entry.id}" aria-label="Edit ${escapeHtml(entry.itemName)} at ${escapeHtml(entry.outlet)}" class="rounded-full border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-xs sm:text-sm font-semibold text-[var(--foreground)] hover:border-[var(--foreground)]/40" style="min-height: 2.25rem;">
+                <button type="button" data-action="edit-entry" data-id="${escapeHtml(entry.id)}" aria-label="Edit ${escapeHtml(entry.itemName)} at ${escapeHtml(entry.outlet)}" class="rounded-full border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-xs sm:text-sm font-semibold text-[var(--foreground)] hover:border-[var(--foreground)]/40" style="min-height: 2.25rem;">
                   Edit
                 </button>
-                <button type="button" data-action="ask-delete" data-id="${entry.id}" aria-label="Delete ${escapeHtml(entry.itemName)} at ${escapeHtml(entry.outlet)}" class="rounded-full border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-xs sm:text-sm font-semibold text-[var(--error)] hover:border-[var(--error)]/60" style="min-height: 2.25rem;">
+                <button type="button" data-action="ask-delete" data-id="${escapeHtml(entry.id)}" aria-label="Delete ${escapeHtml(entry.itemName)} at ${escapeHtml(entry.outlet)}" class="rounded-full border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-xs sm:text-sm font-semibold text-[var(--error)] hover:border-[var(--error)]/60" style="min-height: 2.25rem;">
                   Delete
                 </button>
               </div>
@@ -656,7 +850,7 @@
             ${isConfirming ? `
               <div class="mt-2.5 flex flex-wrap items-center gap-2 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--content)] px-3 py-2.5">
                 <span class="text-xs sm:text-sm font-semibold text-[var(--foreground)]">Delete this entry?</span>
-                <button type="button" data-action="confirm-delete" data-id="${entry.id}" class="rounded-full bg-[var(--error)] px-4 py-1.5 text-xs sm:text-sm font-bold text-white" style="min-height: 2.25rem;">
+                <button type="button" data-action="confirm-delete" data-id="${escapeHtml(entry.id)}" class="rounded-full bg-[var(--error)] px-4 py-1.5 text-xs sm:text-sm font-bold text-white" style="min-height: 2.25rem;">
                   Yes, delete
                 </button>
                 <button type="button" data-action="cancel-delete" class="rounded-full border border-[var(--border)] bg-[var(--card)] px-4 py-1.5 text-xs sm:text-sm font-semibold text-[var(--foreground)]" style="min-height: 2.25rem;">
@@ -684,7 +878,7 @@
           <div class="dbt-screen space-y-5">
             ${state.usingSampleData && state.entries.length > 0 ? `
               <div class="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--card)] px-3.5 py-2.5 text-xs">
-                <span class="text-[var(--muted-foreground)]">Showing preloaded sample entries across 8 outlets.</span>
+                <span class="text-[var(--muted-foreground)]">Showing preloaded sample entries (not uploaded to team sync).</span>
                 <button type="button" id="clear-sample-btn" class="rounded-full border border-[var(--border)] px-3 py-1 text-xs font-semibold text-[var(--foreground)] hover:border-[var(--error)]" style="min-height: 2rem;">
                   Clear sample data
                 </button>
@@ -1258,7 +1452,13 @@
           state.entries = sortEntries([savedEntry, ...state.entries]);
         }
 
+        // Once a user logs a real entry, mark demo flag off
+        if (state.usingSampleData && state.syncConfig) {
+          state.usingSampleData = false;
+          safeSet(SAMPLE_FLAG_KEY, "0");
+        }
         persistEntries();
+        enqueueSyncUpsert(savedEntry);
         safeSet("breakage-outlet", savedEntry.outlet);
         safeSet("breakage-category", savedEntry.category);
         if (savedEntry.reportedBy) safeSet("breakage-reported-by", savedEntry.reportedBy);
@@ -1611,6 +1811,617 @@
       }
 
       /* ---------------- Main Render & Events ---------------- */
+      /* ---------------- Supabase Offline-First Team Sync ---------------- */
+      function normalizeSupabaseUrl(raw) {
+        const trimmed = String(raw || "").trim().replace(/\/+$/, "");
+        if (!trimmed) return "";
+        if (!/^https:\/\//i.test(trimmed)) return "";
+        return trimmed;
+      }
+
+      function buildSupabaseHeaders(cfg, extra = {}) {
+        const headers = {
+          apikey: cfg.key,
+          "x-team-code": cfg.teamCode,
+          ...extra,
+        };
+        // Only legacy JWT anon keys go in Authorization: Bearer; sb_publishable_ keys use apikey only
+        if (cfg.key.startsWith("eyJ")) {
+          headers["Authorization"] = `Bearer ${cfg.key}`;
+        }
+        return headers;
+      }
+
+      function entryToRemote(entry, teamCode) {
+        return {
+          id: String(entry.id),
+          team_code: teamCode,
+          date: entry.date,
+          outlet: entry.outlet,
+          item_name: entry.itemName,
+          category: entry.category,
+          quantity: entry.quantity,
+          unit_cost: entry.unitCost == null ? null : Number(entry.unitCost),
+          reason: entry.reason || null,
+          reported_by: entry.reportedBy || null,
+          created_at: entry.createdAt || new Date().toISOString(),
+          updated_at: entry.updatedAt || new Date().toISOString(),
+          deleted_at: null,
+        };
+      }
+
+      function remoteToEntry(row) {
+        return {
+          id: String(row.id),
+          date: row.date,
+          outlet: row.outlet,
+          itemName: row.item_name,
+          category: row.category,
+          quantity: Number(row.quantity),
+          unitCost: row.unit_cost == null ? null : Number(row.unit_cost),
+          reason: row.reason || null,
+          reportedBy: row.reported_by || null,
+          createdAt: row.created_at || new Date().toISOString(),
+          updatedAt: row.updated_at || new Date().toISOString(),
+        };
+      }
+
+      function enqueueSyncUpsert(entry) {
+        if (!state.syncConfig) return;
+        const id = String(entry.id);
+        const rest = state.syncQueue.filter((op) => op.id !== id);
+        rest.push({ type: "upsert", id, entry: { ...entry, id }, queuedAt: new Date().toISOString() });
+        state.syncQueue = rest;
+        saveSyncQueue(rest);
+        updateSyncBadge();
+        flushAndPull({ silent: true });
+      }
+
+      function enqueueSyncDelete(id) {
+        if (!state.syncConfig) return;
+        const sid = String(id);
+        const rest = state.syncQueue.filter((op) => op.id !== sid);
+        rest.push({ type: "delete", id: sid, deletedAt: new Date().toISOString() });
+        state.syncQueue = rest;
+        saveSyncQueue(rest);
+        updateSyncBadge();
+        flushAndPull({ silent: true });
+      }
+
+      function formatSyncTime(iso) {
+        if (!iso) return "Never";
+        try {
+          return new Date(iso).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+        } catch {
+          return "Just now";
+        }
+      }
+
+      function updateSyncBadge() {
+        const dot = document.getElementById("sync-dot");
+        const label = document.getElementById("sync-label");
+        if (!dot || !label) return;
+        const pending = state.syncQueue.length;
+        if (!state.syncConfig) {
+          dot.style.background = "#94a3b8";
+          label.textContent = "Local";
+          return;
+        }
+        if (state.syncStatus === "syncing") {
+          dot.style.background = "#f59e0b";
+          label.textContent = "Syncing…";
+        } else if (state.syncStatus === "error") {
+          dot.style.background = "#ef4444";
+          label.textContent = pending > 0 ? `Retry (${pending})` : "Sync err";
+        } else if (!navigator.onLine || state.syncStatus === "offline") {
+          dot.style.background = "#f59e0b";
+          label.textContent = pending > 0 ? `Offline · ${pending}` : "Offline";
+        } else if (pending > 0) {
+          dot.style.background = "#f59e0b";
+          label.textContent = `Pending · ${pending}`;
+        } else {
+          dot.style.background = "#22c55e";
+          label.textContent = "Synced";
+        }
+      }
+
+      async function parseSupabaseError(res) {
+        let detail = "";
+        try {
+          const data = await res.json();
+          detail = data.message || data.error_description || data.error || data.hint || "";
+        } catch {
+          try { detail = await res.text(); } catch {}
+        }
+        if (res.status === 401 || res.status === 403) {
+          return `Access denied (${res.status}). Check your publishable/anon key and that the Setup SQL was run.`;
+        }
+        if (res.status === 404) {
+          return "Table breakage_entries not found. Run the Setup SQL in Supabase first.";
+        }
+        return detail || `HTTP ${res.status}`;
+      }
+
+      async function testSupabaseConnection(cfg) {
+        const res = await fetch(`${cfg.url}/rest/v1/breakage_entries?select=id&limit=1`, {
+          method: "GET",
+          headers: buildSupabaseHeaders(cfg),
+        });
+        if (!res.ok) throw new Error(await parseSupabaseError(res));
+        return true;
+      }
+
+      function renderPreservingFocus() {
+        const active = document.activeElement;
+        const activeId = active && active.id ? active.id : "";
+        const selStart = active && typeof active.selectionStart === "number" ? active.selectionStart : null;
+        render();
+        if (activeId) {
+          const next = document.getElementById(activeId);
+          if (next) {
+            next.focus();
+            if (selStart != null && typeof next.setSelectionRange === "function") {
+              try { next.setSelectionRange(selStart, selStart); } catch {}
+            }
+          }
+        }
+      }
+
+      async function flushAndPull(opts = {}) {
+        const cfg = state.syncConfig;
+        if (!cfg) {
+          state.syncStatus = "local";
+          updateSyncBadge();
+          return;
+        }
+        if (state.syncInFlight) return;
+        if (typeof navigator !== "undefined" && navigator.onLine === false) {
+          state.syncStatus = "offline";
+          updateSyncBadge();
+          if (state.syncModalOpen) renderSyncModal();
+          return;
+        }
+
+        state.syncInFlight = true;
+        state.syncStatus = "syncing";
+        updateSyncBadge();
+
+        try {
+          // 1. Flush queued offline mutations in order
+          const remaining = [];
+          const snapshot = [...state.syncQueue];
+          for (const op of snapshot) {
+            try {
+              if (op.type === "upsert") {
+                const res = await fetch(`${cfg.url}/rest/v1/breakage_entries?on_conflict=id`, {
+                  method: "POST",
+                  headers: buildSupabaseHeaders(cfg, {
+                    "Content-Type": "application/json",
+                    Prefer: "resolution=merge-duplicates,return=minimal",
+                  }),
+                  body: JSON.stringify(entryToRemote(op.entry, cfg.teamCode)),
+                });
+                if (!res.ok) throw new Error(await parseSupabaseError(res));
+              } else if (op.type === "delete") {
+                const res = await fetch(
+                  `${cfg.url}/rest/v1/breakage_entries?id=eq.${encodeURIComponent(op.id)}`,
+                  {
+                    method: "PATCH",
+                    headers: buildSupabaseHeaders(cfg, {
+                      "Content-Type": "application/json",
+                      Prefer: "return=minimal",
+                    }),
+                    body: JSON.stringify({
+                      deleted_at: op.deletedAt || new Date().toISOString(),
+                      updated_at: new Date().toISOString(),
+                    }),
+                  }
+                );
+                if (!res.ok) throw new Error(await parseSupabaseError(res));
+              }
+            } catch (err) {
+              remaining.push(op);
+              throw err;
+            }
+          }
+
+          // Preserve any new ops added while flush was in flight
+          // Simple safe merge: keep remaining + any ops added after snapshot start
+          const afterQueue = [...remaining];
+          for (const op of state.syncQueue) {
+            const inSnap = snapshot.some((s) => s === op);
+            if (!inSnap && !afterQueue.some((a) => a === op)) afterQueue.push(op);
+          }
+          state.syncQueue = afterQueue;
+          saveSyncQueue(afterQueue);
+
+          // 2. Pull live team records from Supabase
+          const res = await fetch(
+            `${cfg.url}/rest/v1/breakage_entries?select=*&deleted_at=is.null&order=date.desc,created_at.desc&limit=5000`,
+            { method: "GET", headers: buildSupabaseHeaders(cfg) }
+          );
+          if (!res.ok) throw new Error(await parseSupabaseError(res));
+          const rows = await res.json();
+          const remoteEntries = Array.isArray(rows) ? rows.map(remoteToEntry) : [];
+
+          // Apply any still-pending local ops on top so local edits never disappear
+          const map = new Map(remoteEntries.map((e) => [String(e.id), e]));
+          for (const op of state.syncQueue) {
+            if (op.type === "upsert") map.set(String(op.id), op.entry);
+            if (op.type === "delete") map.delete(String(op.id));
+          }
+          const merged = sortEntries([...map.values()]);
+          const changed = JSON.stringify(merged) !== JSON.stringify(state.entries);
+
+          state.entries = merged;
+          if (state.usingSampleData && remoteEntries.length > 0) {
+            state.usingSampleData = false;
+            safeSet(SAMPLE_FLAG_KEY, "0");
+          }
+          persistEntries();
+          state.syncMeta = { lastSyncedAt: new Date().toISOString() };
+          saveSyncMeta(state.syncMeta);
+          state.syncStatus = "synced";
+          state.syncError = "";
+
+          if (changed && !state.flowOpen) {
+            renderPreservingFocus();
+          } else {
+            updateSyncBadge();
+          }
+          if (!opts.silent) {
+            showToast(`Synced — ${merged.length} shared ${merged.length === 1 ? "entry" : "entries"}.`);
+          }
+        } catch (err) {
+          state.syncStatus = (typeof navigator !== "undefined" && navigator.onLine === false) ? "offline" : "error";
+          state.syncError = err && err.message ? err.message : "Sync failed.";
+          updateSyncBadge();
+          if (!opts.silent) showToast(`Sync issue: ${state.syncError}`);
+        } finally {
+          state.syncInFlight = false;
+          if (state.syncModalOpen) renderSyncModal();
+        }
+      }
+
+      function encodeSyncLink(cfg) {
+        const payload = JSON.stringify({ u: cfg.url, k: cfg.key, t: cfg.teamCode });
+        const bytes = new TextEncoder().encode(payload);
+        let bin = "";
+        for (const b of bytes) bin += String.fromCharCode(b);
+        const b64 = btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+        const base = `${location.origin}${location.pathname}`;
+        return `${base}#sync=${b64}`;
+      }
+
+      function decodeSyncHash(hash) {
+        if (!hash || !hash.startsWith("#sync=")) return null;
+        try {
+          let b64 = hash.slice(6).replace(/-/g, "+").replace(/_/g, "/");
+          while (b64.length % 4) b64 += "=";
+          const bin = atob(b64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          const parsed = JSON.parse(new TextDecoder().decode(bytes));
+          const url = normalizeSupabaseUrl(parsed.u);
+          const key = String(parsed.k || "").trim();
+          const teamCode = String(parsed.t || "").trim();
+          if (!url || !key || key.startsWith("sb_secret_") || teamCode.length < 4) return null;
+          return { url, key, teamCode };
+        } catch {
+          return null;
+        }
+      }
+
+      async function copyText(text) {
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(text);
+            return true;
+          }
+        } catch {}
+        try {
+          const ta = document.createElement("textarea");
+          ta.value = text;
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand("copy");
+          document.body.removeChild(ta);
+          return true;
+        } catch {
+          return false;
+        }
+      }
+
+      function openSyncModal(tab = "connect") {
+        state.syncModalOpen = true;
+        state.syncTab = tab;
+        state.syncDraftUrl = (state.syncConfig || {}).url || state.syncDraftUrl || "";
+        state.syncDraftKey = (state.syncConfig || {}).key || state.syncDraftKey || "";
+        state.syncDraftTeam = (state.syncConfig || {}).teamCode || state.syncDraftTeam || "";
+        state.syncFormErr = "";
+        state.syncFormMsg = "";
+        const modal = document.getElementById("sync-modal");
+        if (modal) {
+          modal.classList.remove("hidden");
+          modal.classList.add("flex");
+        }
+        renderSyncModal();
+      }
+
+      function closeSyncModal() {
+        state.syncModalOpen = false;
+        const modal = document.getElementById("sync-modal");
+        if (modal) {
+          modal.classList.add("hidden");
+          modal.classList.remove("flex");
+        }
+      }
+
+      function renderSyncModal() {
+        const body = document.getElementById("sync-modal-body");
+        const tabConn = document.getElementById("sync-tab-connect");
+        const tabSetup = document.getElementById("sync-tab-setup");
+        if (!body || !tabConn || !tabSetup) return;
+
+        const isConn = state.syncTab === "connect";
+        tabConn.style.cssText = `min-height:2.25rem;${isConn ? "background:var(--card);color:var(--foreground);border:1px solid var(--border);border-bottom:none;" : "color:var(--muted-foreground);"}`;
+        tabSetup.style.cssText = `min-height:2.25rem;${!isConn ? "background:var(--card);color:var(--foreground);border:1px solid var(--border);border-bottom:none;" : "color:var(--muted-foreground);"}`;
+
+        if (!isConn) {
+          body.innerHTML = `
+            <ol class="list-decimal list-inside space-y-2 text-xs sm:text-sm text-[var(--foreground)]">
+              <li>Create a free project at <strong>supabase.com</strong> (takes ~2 min).</li>
+              <li>Open <strong>SQL Editor → New query</strong>, paste the SQL below, and click <strong>Run</strong>.</li>
+              <li>Open <strong>Project Settings → API Keys</strong> and copy your <strong>Project URL</strong> and <strong>Publishable key</strong> (or legacy <code>anon</code> key — never use a secret/service key).</li>
+              <li>Switch to <strong>Connect &amp; Share</strong>, enter those values + a Team Code, and tap <strong>Test &amp; Connect</strong>.</li>
+            </ol>
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-bold uppercase tracking-wide text-[var(--muted-foreground)]">Setup SQL</span>
+              <button type="button" id="copy-sql-btn" class="rounded-full px-3.5 py-1.5 text-xs font-bold" style="background: var(--gold); color: var(--on-gold); min-height: 2rem;">Copy SQL</button>
+            </div>
+            <pre class="max-h-60 overflow-auto rounded-[var(--radius)] border border-[var(--border)] bg-[var(--content)] p-3 text-xs leading-relaxed text-[var(--foreground)]"><code>${escapeHtml(SETUP_SQL)}</code></pre>
+            ${state.syncFormMsg ? `<p class="text-xs font-semibold" style="color: #16a34a;">${escapeHtml(state.syncFormMsg)}</p>` : ""}
+          `;
+          document.getElementById("copy-sql-btn")?.addEventListener("click", async () => {
+            const ok = await copyText(SETUP_SQL);
+            state.syncFormMsg = ok ? "Setup SQL copied! Paste it into Supabase SQL Editor." : "Could not copy — select the SQL manually.";
+            renderSyncModal();
+          });
+          return;
+        }
+
+        const cfg = state.syncConfig;
+        const shareLink = cfg ? encodeSyncLink(cfg) : "";
+        const localRealCount = !state.usingSampleData ? state.entries.length : 0;
+
+        body.innerHTML = `
+          ${cfg ? `
+            <div class="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--content)] p-3.5 space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-2 text-sm font-bold">
+                  <span class="h-2.5 w-2.5 rounded-full" style="background:${state.syncStatus === "error" ? "#ef4444" : state.syncStatus === "offline" || state.syncQueue.length > 0 ? "#f59e0b" : "#22c55e"};"></span>
+                  <span>Connected · Team ${escapeHtml(cfg.teamCode)}</span>
+                </div>
+                <span class="text-xs text-[var(--muted-foreground)]">${formatSyncTime(state.syncMeta.lastSyncedAt)}</span>
+              </div>
+              <p class="text-xs text-[var(--muted-foreground)]">
+                ${state.syncQueue.length > 0 ? `${state.syncQueue.length} offline change(s) waiting to upload.` : `Auto-syncing ${state.entries.length} shared ${state.entries.length === 1 ? "entry" : "entries"} every 15s.`}
+              </p>
+              ${state.syncError ? `<p class="text-xs font-semibold text-[var(--error)]">${escapeHtml(state.syncError)}</p>` : ""}
+              <div class="flex flex-wrap gap-2 pt-1">
+                <button type="button" id="sync-now-btn" class="rounded-full px-3.5 py-1.5 text-xs font-bold" style="background: var(--navy); color: var(--navy-text); min-height: 2.1rem;">${state.syncInFlight ? "Syncing…" : "Sync now"}</button>
+                <button type="button" id="sync-share-btn" class="rounded-full px-3.5 py-1.5 text-xs font-bold" style="background: var(--gold); color: var(--on-gold); min-height: 2.1rem;">Share team link</button>
+                <button type="button" id="sync-copy-link-btn" class="rounded-full border border-[var(--border)] bg-[var(--card)] px-3.5 py-1.5 text-xs font-semibold" style="min-height: 2.1rem;">Copy link</button>
+              </div>
+              <p class="pt-1 text-xs text-[var(--muted-foreground)]">Send the team link on WhatsApp/SMS — staff tap it once and see the exact same records.</p>
+            </div>
+          ` : `
+            <div class="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--content)] p-3 text-xs text-[var(--muted-foreground)]">
+              Currently <strong>Local only</strong> (entries stay on this phone). Connect a free Supabase project once, then share the 1-tap team link with all staff.
+            </div>
+          `}
+
+          <form id="sync-connect-form" class="space-y-3">
+            <div>
+              <label for="sync-url" class="mb-1 block text-xs font-semibold">Supabase Project URL</label>
+              <input id="sync-url" type="url" placeholder="https://your-project.supabase.co" value="${escapeHtml(state.syncDraftUrl)}" class="dbt-input w-full rounded-[var(--radius)] border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-sm text-[var(--foreground)]" />
+            </div>
+            <div>
+              <label for="sync-key" class="mb-1 block text-xs font-semibold">Publishable / Anon Key</label>
+              <input id="sync-key" type="password" placeholder="sb_publishable_… or eyJ…" value="${escapeHtml(state.syncDraftKey)}" class="dbt-input w-full rounded-[var(--radius)] border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-sm text-[var(--foreground)]" />
+            </div>
+            <div>
+              <label for="sync-team" class="mb-1 block text-xs font-semibold">Team Code <span class="font-normal text-[var(--muted-foreground)]">(min 4 characters)</span></label>
+              <input id="sync-team" type="text" placeholder="e.g. hotel2026" value="${escapeHtml(state.syncDraftTeam)}" class="dbt-input w-full rounded-[var(--radius)] border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-sm text-[var(--foreground)]" />
+            </div>
+            ${state.syncFormErr ? `<p role="alert" class="rounded-[var(--radius)] border border-[var(--error)]/40 bg-[var(--card)] px-3 py-2 text-xs font-semibold text-[var(--error)]">${escapeHtml(state.syncFormErr)}</p>` : ""}
+            ${state.syncFormMsg ? `<p role="status" class="text-xs font-semibold" style="color: #16a34a;">${escapeHtml(state.syncFormMsg)}</p>` : ""}
+            <div class="flex flex-wrap gap-2">
+              <button type="submit" id="sync-save-btn" class="flex-1 rounded-[var(--radius)] px-4 py-2.5 text-sm font-bold" style="background: var(--gold); color: var(--on-gold);">${cfg ? "Update & Test" : "Test & Connect"}</button>
+              ${cfg ? `<button type="button" id="sync-disconnect-btn" class="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--card)] px-3.5 py-2.5 text-xs font-semibold text-[var(--error)]">Disconnect</button>` : ""}
+            </div>
+          </form>
+
+          ${cfg && localRealCount > 0 ? `
+            <button type="button" id="sync-upload-local-btn" class="w-full rounded-[var(--radius)] border border-[var(--border)] bg-[var(--content)] px-3 py-2 text-xs font-semibold text-[var(--foreground)]">
+              Push all ${localRealCount} visible entries to cloud
+            </button>
+          ` : ""}
+        `;
+
+        document.getElementById("sync-url")?.addEventListener("input", (e) => { state.syncDraftUrl = e.target.value; });
+        document.getElementById("sync-key")?.addEventListener("input", (e) => { state.syncDraftKey = e.target.value; });
+        document.getElementById("sync-team")?.addEventListener("input", (e) => { state.syncDraftTeam = e.target.value; });
+
+        document.getElementById("sync-now-btn")?.addEventListener("click", () => flushAndPull({ silent: false }));
+        document.getElementById("sync-copy-link-btn")?.addEventListener("click", async () => {
+          const ok = await copyText(shareLink);
+          state.syncFormMsg = ok ? "Team link copied! Send it to your staff." : "Could not copy link.";
+          state.syncFormErr = "";
+          renderSyncModal();
+        });
+        document.getElementById("sync-share-btn")?.addEventListener("click", async () => {
+          if (navigator.share) {
+            try {
+              await navigator.share({
+                title: "Daily Breakage Tracker — Team Sync",
+                text: "Tap this link to join our shared Daily Breakage Tracker so we all see the same records:",
+                url: shareLink,
+              });
+              return;
+            } catch {}
+          }
+          const ok = await copyText(shareLink);
+          state.syncFormMsg = ok ? "Team link copied! Paste into WhatsApp or SMS." : "Could not copy link.";
+          state.syncFormErr = "";
+          renderSyncModal();
+        });
+
+        document.getElementById("sync-disconnect-btn")?.addEventListener("click", () => {
+          state.syncConfig = null;
+          state.syncQueue = [];
+          state.syncStatus = "local";
+          state.syncError = "";
+          saveSyncConfig(null);
+          saveSyncQueue([]);
+          state.syncFormMsg = "Disconnected. Existing entries remain on this phone.";
+          state.syncFormErr = "";
+          updateSyncBadge();
+          renderSyncModal();
+        });
+
+        document.getElementById("sync-upload-local-btn")?.addEventListener("click", () => {
+          if (!state.syncConfig) return;
+          const now = new Date().toISOString();
+          for (const entry of state.entries) {
+            const id = String(entry.id);
+            state.syncQueue = state.syncQueue.filter((op) => op.id !== id);
+            state.syncQueue.push({ type: "upsert", id, entry: { ...entry, id }, queuedAt: now });
+          }
+          saveSyncQueue(state.syncQueue);
+          flushAndPull({ silent: false });
+        });
+
+        document.getElementById("sync-connect-form")?.addEventListener("submit", async (e) => {
+          e.preventDefault();
+          state.syncFormErr = "";
+          state.syncFormMsg = "";
+          const url = normalizeSupabaseUrl(state.syncDraftUrl);
+          const key = String(state.syncDraftKey || "").trim();
+          const teamCode = String(state.syncDraftTeam || "").trim();
+          if (!url) {
+            state.syncFormErr = "Enter a valid https:// Supabase Project URL.";
+            renderSyncModal();
+            return;
+          }
+          if (!key) {
+            state.syncFormErr = "Enter your Supabase publishable or anon key.";
+            renderSyncModal();
+            return;
+          }
+          if (key.startsWith("sb_secret_")) {
+            state.syncFormErr = "Never use a secret key (sb_secret_...) in the app. Use your public sb_publishable_ or anon key.";
+            renderSyncModal();
+            return;
+          }
+          if (teamCode.length < 4) {
+            state.syncFormErr = "Team Code must be at least 4 characters.";
+            renderSyncModal();
+            return;
+          }
+
+          const saveBtn = document.getElementById("sync-save-btn");
+          if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = "Testing…"; }
+          const nextCfg = { url, key, teamCode };
+          try {
+            await testSupabaseConnection(nextCfg);
+            // Queue any pre-existing REAL (non-sample) local entries before first pull
+            const wasUnconfigured = !state.syncConfig;
+            if (wasUnconfigured && !state.usingSampleData && state.entries.length > 0) {
+              const now = new Date().toISOString();
+              for (const entry of state.entries) {
+                const id = String(entry.id);
+                if (!state.syncQueue.some((op) => op.id === id)) {
+                  state.syncQueue.push({ type: "upsert", id, entry: { ...entry, id }, queuedAt: now });
+                }
+              }
+              saveSyncQueue(state.syncQueue);
+            }
+            if (wasUnconfigured && state.usingSampleData) {
+              state.entries = [];
+              state.usingSampleData = false;
+              safeSet(SAMPLE_FLAG_KEY, "0");
+              persistEntries();
+            }
+            state.syncConfig = nextCfg;
+            saveSyncConfig(nextCfg);
+            state.syncFormMsg = "Connected! Syncing shared records…";
+            await flushAndPull({ silent: true });
+            state.syncFormMsg = `Connected! ${state.entries.length} shared entries loaded.`;
+            renderSyncModal();
+          } catch (err) {
+            state.syncFormErr = err && err.message ? err.message : "Could not connect to Supabase.";
+            renderSyncModal();
+          }
+        });
+      }
+
+      function initTeamSync() {
+        document.getElementById("sync-status-btn")?.addEventListener("click", () => openSyncModal("connect"));
+        document.getElementById("sync-modal-close")?.addEventListener("click", closeSyncModal);
+        document.getElementById("sync-tab-connect")?.addEventListener("click", () => { state.syncTab = "connect"; state.syncFormMsg = ""; state.syncFormErr = ""; renderSyncModal(); });
+        document.getElementById("sync-tab-setup")?.addEventListener("click", () => { state.syncTab = "setup"; state.syncFormMsg = ""; state.syncFormErr = ""; renderSyncModal(); });
+        document.getElementById("sync-modal")?.addEventListener("click", (e) => {
+          if (e.target && e.target.id === "sync-modal") closeSyncModal();
+        });
+
+        // Auto-configure from #sync=... invite link shared by manager
+        const invite = decodeSyncHash(location.hash);
+        if (invite) {
+          state.syncConfig = invite;
+          state.syncDraftUrl = invite.url;
+          state.syncDraftKey = invite.key;
+          state.syncDraftTeam = invite.teamCode;
+          saveSyncConfig(invite);
+          if (state.usingSampleData) {
+            state.entries = [];
+            state.usingSampleData = false;
+            safeSet(SAMPLE_FLAG_KEY, "0");
+            persistEntries();
+          }
+          try {
+            history.replaceState(null, "", location.pathname + location.search);
+          } catch {}
+          showToast(`Joined Team ${invite.teamCode}! Syncing shared records…`);
+        }
+
+        updateSyncBadge();
+        if (state.syncConfig) {
+          flushAndPull({ silent: true });
+        }
+
+        window.addEventListener("online", () => {
+          if (state.syncConfig) flushAndPull({ silent: true });
+          else updateSyncBadge();
+        });
+        window.addEventListener("offline", () => {
+          if (state.syncConfig) state.syncStatus = "offline";
+          updateSyncBadge();
+        });
+        document.addEventListener("visibilitychange", () => {
+          if (document.visibilityState === "visible" && state.syncConfig) {
+            flushAndPull({ silent: true });
+          }
+        });
+        window.setInterval(() => {
+          if (document.visibilityState === "visible" && state.syncConfig && !state.flowOpen) {
+            flushAndPull({ silent: true });
+          }
+        }, 15000);
+      }
+
       function renderHeaderAndNav() {
         const t = todayStr();
         const headerDate = document.getElementById("header-date");
@@ -1618,6 +2429,7 @@
         const todayItems = state.entries.filter((e) => e.date === t).reduce((s, e) => s + e.quantity, 0);
         if (headerDate) headerDate.textContent = fullDateLabel(t);
         if (headerCount) headerCount.textContent = String(todayItems);
+        updateSyncBadge();
 
         document.querySelectorAll(".nav-btn").forEach((btn) => {
           const isActive = btn.dataset.tab === state.tab;
@@ -1684,23 +2496,24 @@
 
         // Entry row actions
         main.querySelectorAll("[data-action='edit-entry']").forEach((btn) => {
-          btn.addEventListener("click", () => openEdit(Number(btn.dataset.id)));
+          btn.addEventListener("click", () => openEdit(String(btn.dataset.id)));
         });
         main.querySelectorAll("[data-action='ask-delete']").forEach((btn) => {
-          btn.addEventListener("click", () => { state.confirmDeleteId = Number(btn.dataset.id); render(); });
+          btn.addEventListener("click", () => { state.confirmDeleteId = String(btn.dataset.id); render(); });
         });
         main.querySelectorAll("[data-action='cancel-delete']").forEach((btn) => {
           btn.addEventListener("click", () => { state.confirmDeleteId = null; render(); });
         });
         main.querySelectorAll("[data-action='confirm-delete']").forEach((btn) => {
           btn.addEventListener("click", () => {
-            const id = Number(btn.dataset.id);
+            const id = String(btn.dataset.id);
             const target = state.entries.find((e) => e.id === id);
             if (!target) return;
             state.lastDeleted = target;
             state.entries = state.entries.filter((e) => e.id !== id);
             state.confirmDeleteId = null;
             persistEntries();
+            enqueueSyncDelete(id);
             render();
             showToast(`Deleted ${target.quantity} × ${target.itemName}.`, { undo: true });
           });
@@ -1772,10 +2585,11 @@
       });
       document.getElementById("nav-add-btn")?.addEventListener("click", openAdd);
       document.addEventListener("keydown", (e) => {
-        if (e.key === "Escape" && state.flowOpen) closeFlow();
+        if (e.key === "Escape") { if (state.flowOpen) closeFlow(); else if (state.syncModalOpen) closeSyncModal(); }
       });
 
       render();
+      initTeamSync();
       /* ---------------- PWA Install & Service Worker ---------------- */
       (function initPwa() {
         const isStandalone =
