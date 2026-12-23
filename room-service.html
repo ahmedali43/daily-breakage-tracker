@@ -7,13 +7,13 @@
 <input id="food" placeholder="Food order">
 <input id="bev" placeholder="Beverage order">
 <button onclick="add()">Add order now</button></div>
-<div class="card"><h3>Today's orders</h3><div id="list">Loading…</div></div>
+<div class="card"><h3>Daily summary</h3><div id="summary">Loading…</div></div><div class="card"><h3>Today's orders</h3><div id="list">Loading…</div></div>
 <script>
 const DB="https://daily-breakage-tracker-default-rtdb.firebaseio.com/roomservice";
 let orders={};
 async function load(){let r=await fetch(DB+".json");orders=await r.json()||{};render()}
 function render(){let today=new Date().toISOString().slice(0,10);let items=Object.entries(orders).filter(([k,v])=>v.date===today).sort((a,b)=>b[1].ts-a[1].ts);
-document.getElementById('list').innerHTML=items.length?items.map(([k,v])=>{let mins=v.served?Math.round((v.servedTs-v.ts)/60000):Math.round((Date.now()-v.ts)/60000);let cls=!v.served&&mins>30?'late':!v.served&&mins>20?'wait':'';
+let served=items.filter(([k,v])=>v.served);let avg=served.length?Math.round(served.reduce((a,[k,v])=>a+(v.servedTs-v.ts)/60000,0)/served.length):0;document.getElementById('summary').innerHTML=`Orders today: <b>${items.length}</b><br>Served: <b>${served.length}</b> &nbsp; Waiting: <b>${items.length-served.length}</b><br>Average delivery: <b>${avg} min</b>`;document.getElementById('list').innerHTML=items.length?items.map(([k,v])=>{let mins=v.served?Math.round((v.servedTs-v.ts)/60000):Math.round((Date.now()-v.ts)/60000);let cls=!v.served&&mins>30?'late':!v.served&&mins>20?'wait':'';
 return `<div class="order"><b>Room ${v.room}</b> — ${v.time}<br>${v.food?'🍽 '+v.food+'<br>':''}${v.bev?'🥤 '+v.bev+'<br>':''}<span class="${cls}">${v.served?'Served '+v.served+' ('+mins+' min)':'Waiting '+mins+' min'}</span>${v.served?'':` <button style="width:auto;padding:8px" onclick="serve('${k}')">Served</button>`}</div>`}).join(''):'No orders today yet.'}
 async function add(){let room=document.getElementById('room').value.trim(),food=document.getElementById('food').value.trim(),bev=document.getElementById('bev').value.trim();
 if(!room||(!food&&!bev)){alert('Room number and food or beverage needed');return}
