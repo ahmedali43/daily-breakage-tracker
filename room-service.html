@@ -9,7 +9,7 @@
 <button onclick="add()">Add order now</button></div>
 <div class="card"><h3>Daily summary</h3><div id="summary">Loading…</div></div><div class="card"><h3>Today's orders</h3><div id="list">Loading…</div></div>
 <script>
-const DB="https://daily-breakage-tracker-default-rtdb.firebaseio.com/roomservice";
+const DB="https://daily-breakage-tracker-default-rtdb.firebaseio.com/breakage/roomservice";
 let orders={};
 async function load(){let r=await fetch(DB+".json");orders=await r.json()||{};render()}
 function render(){let today=new Date().toISOString().slice(0,10);let items=Object.entries(orders).filter(([k,v])=>v.date===today).sort((a,b)=>b[1].ts-a[1].ts);
