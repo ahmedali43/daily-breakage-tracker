@@ -29,8 +29,25 @@ button{border:0;border-radius:13px;padding:14px 16px;font-size:16px;font-weight:
 nav{position:fixed;left:0;right:0;bottom:0;background:#fff;border-top:1px solid var(--line);display:grid;grid-template-columns:1fr 1fr 1fr 1fr;padding:8px max(12px,env(safe-area-inset-left)) calc(8px + env(safe-area-inset-bottom))}
 nav button{background:transparent;color:var(--mut);font-size:13px;padding:10px 4px}nav button.on{color:var(--navy);background:#f3ead2}
 .hidden{display:none}
+#login{position:fixed;inset:0;background:var(--navy);display:flex;align-items:center;justify-content:center;padding:20px;z-index:50}
+#login .box{background:#fff;border-radius:20px;padding:22px;width:100%;max-width:380px}
+#login.hidden{display:none}
+#login h2{margin:0 0 6px}#login .note{margin:0 0 4px}
+#loginMsg{color:#a11;font-size:13px;min-height:18px;margin-top:10px}
+#signOut{width:100%;margin-top:10px}
 @media(max-width:520px){.row{grid-template-columns:1fr}.stats{gap:7px}.stat{padding:11px 5px}}
 </style></head><body>
+<div id="login"><div class="box">
+<h2>Sign in</h2>
+<p class="note">Staff access only. Ask Ahmed for the team email and password, then enter them once on this phone.</p>
+<form id="loginForm">
+<label>Email</label><input id="loginEmail" type="email" autocomplete="username" value="log@aylagrand.app" required>
+<label>Password</label><input id="loginPassword" type="password" autocomplete="current-password" required>
+<button class="primary" type="submit">Sign in</button>
+</form>
+<div id="loginMsg"></div>
+</div></div>
+
 <header><small>Djibouti Ayla Grand Hotel</small><h1>Daily Breakage Tracker</h1><p>F&amp;B Outlets • Record breakage the same shift it happens</p></header>
 <main>
 <section class="stats">
@@ -61,6 +78,7 @@ nav button{background:transparent;color:var(--mut);font-size:13px;padding:10px 4
 <section id="view-share" class="card hidden"><h2>Send / share</h2>
 <p class="note">One shared record for Ahmed and all staff. Everyone who opens this application sees the same log, and new entries appear for everyone within seconds. No loading data by hand.</p>
 <div class="actions"><button class="gold" id="exportBtn">Export CSV</button><button class="ghost" id="copyBtn">Copy summary</button></div>
+<button class="ghost" id="signOut">Sign out on this phone</button>
 <p class="note" id="msg"></p></section>
 </main>
 <nav><button data-view="add" class="on">＋ Add</button><button data-view="log">☰ Log</button><button data-view="totals">Σ Totals</button><button data-view="share">↗ Share</button></nav>
@@ -72,26 +90,70 @@ const ITEMS={
 "Cutlery":["Dinner Knife","Dinner Fork","Dessert Spoon","Teaspoon","Soup Spoon","Salad Fork","Steak Knife","Serving Spoon","Serving Tongs","Other Item"],
 "Other":["Tray","Ice Bucket","Bottle Opener","Corkscrew","Menu Holder","Table Number Stand","Candle Holder","Other Item"]};
 const $=id=>document.getElementById(id);
-const DB="https://daily-breakage-tracker-default-rtdb.firebaseio.com"; let entries=[];
-async function loadShared(){try{const r=await fetch(DB+"/breakage.json"); const d=await r.json(); entries=d?Object.entries(d).map(([k,v])=>({...v,_key:k})):[]; render(); if(window.renderTotals)renderTotals()}catch(e){}} loadShared(); setInterval(loadShared,15000);
+const DB="https://breakage-tracker-default-rtdb.firebaseio.com";
+const API_KEY="AIzaSyBZoxH7jACJms9YfUhF6UbkY5dfRsPzSx4";
+let entries=[];
+let idToken=null, refreshTok=localStorage.getItem("aylaRT")||null, expAt=0;
+
+function showLogin(msg){$("login").classList.remove("hidden"); if(msg)$("loginMsg").textContent=msg}
+function hideLogin(){$("login").classList.add("hidden"); $("loginMsg").textContent=""}
+
+async function refreshToken(){
+ if(!refreshTok) throw new Error("noauth");
+ const r=await fetch("https://securetoken.googleapis.com/v1/token?key="+API_KEY,{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:"grant_type=refresh_token&refresh_token="+encodeURIComponent(refreshTok)});
+ if(!r.ok){ localStorage.removeItem("aylaRT"); refreshTok=null; throw new Error("auth") }
+ const d=await r.json(); idToken=d.id_token; refreshTok=d.refresh_token; localStorage.setItem("aylaRT",refreshTok);
+ expAt=Date.now()+(Number(d.expires_in)-120)*1000;
+}
+async function signIn(email,password){
+ const r=await fetch("https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key="+API_KEY,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({email:email,password:password,returnSecureToken:true})});
+ if(!r.ok){const e=await r.json().catch(()=>({})); throw new Error((e&&e.error&&e.error.message)||"SIGNIN_FAILED")}
+ const d=await r.json(); idToken=d.idToken; refreshTok=d.refreshToken; localStorage.setItem("aylaRT",refreshTok);
+ expAt=Date.now()+(Number(d.expiresIn)-120)*1000;
+}
+async function api(path,opts){
+ if(!idToken||Date.now()>expAt) await refreshToken();
+ const build=()=>DB+path+(path.indexOf("?")>-1?"&":"?")+"auth="+encodeURIComponent(idToken);
+ let r=await fetch(build(),opts);
+ if(r.status===401){ await refreshToken(); r=await fetch(build(),opts) }
+ return r;
+}
+async function loadShared(){
+ try{
+  const r=await api("/breakage.json");
+  if(!r.ok) throw new Error("read");
+  const d=await r.json();
+  entries=d?Object.entries(d).map(([k,v])=>({...v,_key:k})):[];
+  render(); if(window.renderTotals)renderTotals();
+ }catch(e){
+  if(String(e.message)==="auth"||String(e.message)==="noauth") showLogin("Session expired. Sign in again.");
+ }
+}
 function fill(sel,vals){sel.innerHTML=vals.map(v=>`<option>${v}</option>`).join("")}
 fill($("outlet"),OUTLETS); fill($("classification"),Object.keys(ITEMS));
 function syncItems(){fill($("item"),ITEMS[$("classification").value])}
 $("classification").onchange=syncItems; syncItems();
-$("date").value=new Date().toISOString().slice(0,10);
+$("date").value=ymd();
 $("by").value=localStorage.getItem("aylaBreakageBy")||"";
-async function save(entry){try{await fetch(DB+"/breakage.json",{method:"POST",body:JSON.stringify(entry)}); await loadShared()}catch(e){alert("Could not save. Check connection.")}}
+async function save(entry){
+ try{
+  const r=await api("/breakage.json",{method:"POST",body:JSON.stringify(entry)});
+  if(!r.ok) throw new Error("save");
+  await loadShared();
+ }catch(e){alert("Could not save. Check connection and sign-in.")}
+}
 function esc(x){return String(x??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
 function money(n){return Number(n||0).toLocaleString(undefined,{maximumFractionDigits:2})}
+function ymd(d){d=d||new Date();const p=n=>String(n).padStart(2,"0");return d.getFullYear()+"-"+p(d.getMonth()+1)+"-"+p(d.getDate())}
 function render(){
- const today=new Date().toISOString().slice(0,10), month=today.slice(0,7);
+ const today=ymd(), month=today.slice(0,7);
  $("todayQty").textContent=entries.filter(e=>e.date===today).reduce((s,e)=>s+e.qty,0);
- const m=entries.filter(e=>e.date.startsWith(month));
+ const m=entries.filter(e=>(e.date||"").startsWith(month));
  $("monthQty").textContent=m.reduce((s,e)=>s+e.qty,0);
  $("monthCost").textContent=money(m.reduce((s,e)=>s+e.qty*e.cost,0));
- $("list").innerHTML=entries.length?[...entries].reverse().map(e=>`<div class="entry"><button class="del" onclick="delEntry('${e._key}')">Delete</button><b>${e.qty} × ${esc(e.item)}</b><div class="meta">${e.date} • ${esc(e.outlet)} • ${esc(e.classification)}<br>Total cost: ${money(e.qty*e.cost)}${e.reason?" • "+e.reason:""}<br>Reported by ${esc(e.by)}</div></div>`).join(""):'<div class="empty">No breakage recorded yet.</div>';
+ $("list").innerHTML=entries.length?[...entries].reverse().map(e=>`<div class="entry"><button class="del" onclick="delEntry('${e._key}')">Delete</button><b>${e.qty} × ${esc(e.item)}</b><div class="meta">${e.date} • ${esc(e.outlet)} • ${esc(e.classification)}<br>Total cost: ${money(e.qty*e.cost)}${e.reason?" • "+esc(e.reason):""}<br>Reported by ${esc(e.by)}</div></div>`).join(""):'<div class="empty">No breakage recorded yet.</div>';
 }
-window.delEntry=async key=>{if(confirm('Delete this entry?')){await fetch(DB+'/breakage/'+key+'.json',{method:'DELETE'});await loadShared()}};
+window.delEntry=async key=>{if(confirm('Delete this entry?')){await api('/breakage/'+key+'.json',{method:'DELETE'});await loadShared()}};
 $("form").onsubmit=e=>{e.preventDefault();
  const entry={id:Date.now().toString(),date:$("date").value,time:new Date().toTimeString().slice(0,5),outlet:$("outlet").value,classification:$("classification").value,item:$("item").value,qty:+$("qty").value,cost:+($("cost").value||0),reason:$("reason").value.trim(),by:$("by").value.trim()};
  localStorage.setItem("aylaBreakageBy",entry.by); save(entry);
@@ -106,15 +168,25 @@ $("exportBtn").onclick=()=>{
  const a=document.createElement("a"); a.href=URL.createObjectURL(new Blob(["\ufeff"+csv],{type:"text/csv"}));
  a.download="daily-breakage-log.csv"; a.click(); URL.revokeObjectURL(a.href);};
 $("copyBtn").onclick=async()=>{
- const today=new Date().toISOString().slice(0,10);
+ const today=ymd();
  const t=entries.filter(e=>e.date===today);
- const text=`Daily Breakage — ${today}\n`+(t.length?t.map(e=>`${e.outlet}: ${e.qty} × ${esc(e.item)} (${e.classification}) — ${e.by}`).join("\n"):"No breakage recorded today.");
+ const text=`Daily Breakage — ${today}\n`+(t.length?t.map(e=>`${e.outlet}: ${e.qty} × ${e.item} (${e.classification}) — ${e.by}`).join("\n"):"No breakage recorded today.");
  try{await navigator.clipboard.writeText(text);$("msg").textContent="Summary copied ✓ Paste it in WhatsApp or email."}
  catch(e){$("msg").textContent=text}};
-$("monthPick").value=new Date().toISOString().slice(0,7);
+$("signOut").onclick=()=>{localStorage.removeItem("aylaRT");refreshTok=null;idToken=null;entries=[];render();showLogin("Signed out on this phone.")};
+$("loginForm").onsubmit=async e=>{e.preventDefault();
+ $("loginMsg").textContent="Signing in…";
+ try{
+  await signIn($("loginEmail").value.trim(),$("loginPassword").value);
+  $("loginPassword").value=""; hideLogin(); await loadShared(); show("add");
+ }catch(err){
+  const m=String(err.message||"");
+  $("loginMsg").textContent=/INVALID_LOGIN_CREDENTIALS|EMAIL_NOT_FOUND|INVALID_PASSWORD|MISSING_PASSWORD/.test(m)?"Wrong email or password.":/TOO_MANY_ATTEMPTS/.test(m)?"Too many tries. Wait a minute and try again.":"Could not sign in. Check the connection.";
+ }};
+$("monthPick").value=ymd().slice(0,7);
 $("monthPick").onchange=renderTotals;
 function renderTotals(){
- const m=$("monthPick").value||new Date().toISOString().slice(0,7);
+ const m=$("monthPick").value||ymd().slice(0,7);
  const rows=entries.filter(e=>(e.date||"").startsWith(m));
  if(!rows.length){$("totals").innerHTML='<div class="empty">No breakage in this month yet.</div>';return}
  const byItem={},byCat={},byOutlet={};
@@ -123,4 +195,11 @@ function renderTotals(){
  $("totals").innerHTML=block("Total by item — all outlets",byItem)+block("Total by category",byCat)+block("Total by outlet",byOutlet);
 }
 render();
+(async function boot(){
+ if(refreshTok){
+  try{ await refreshToken(); hideLogin(); await loadShared(); }
+  catch(e){ showLogin("Please sign in."); }
+ } else { showLogin(""); }
+ setInterval(()=>{ if(idToken) loadShared(); },15000);
+})();
 </script></body></html>
