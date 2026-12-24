@@ -20,7 +20,26 @@ button.add{background:linear-gradient(135deg,#d4af37,#b8912a);color:#0b1f3a;bord
 .wait{background:#fef3c7;color:#92400e}.late{background:#fee2e2;color:#991b1b}.ok{background:#dcfce7;color:#166534}
 .serve{background:#0b1f3a;color:#fff;border:0;padding:10px 18px;border-radius:10px;font-weight:700;float:right}
 small{color:#667}
+#login{position:fixed;inset:0;background:#0b1f3a;display:flex;align-items:center;justify-content:center;padding:20px;z-index:50}
+#login.hidden{display:none}
+#login .box{background:#fff;border-radius:20px;padding:22px;width:100%;max-width:380px}
+#login h2{margin:0 0 6px}
+#login p{margin:0 0 4px;color:#667;font-size:13px;line-height:1.5}
+#login .btn{background:#0b1f3a;color:#fff;border:0;padding:14px;width:100%;border-radius:13px;font-weight:800;font-size:16px;margin-top:14px}
+#loginMsg{color:#a11;font-size:13px;min-height:18px;margin-top:10px}
+#signOut{background:#eef1f5;color:#0b1f3a;border:0;padding:12px;width:100%;border-radius:12px;font-weight:700;margin-top:14px}
 </style></head><body>
+<div id="login"><div class="box">
+<h2>Sign in</h2>
+<p>Staff access only. Ask Ahmed for the team email and password, then enter them once on this phone.</p>
+<form id="loginForm">
+<label>Email</label><input id="loginEmail" type="email" autocomplete="username" value="log@aylagrand.app" required>
+<label>Password</label><input id="loginPassword" type="password" autocomplete="current-password" required>
+<button class="btn" type="submit">Sign in</button>
+</form>
+<div id="loginMsg"></div>
+</div></div>
+
 <header><h1>Room Service Tracker</h1><p>Ayla Grand Hotel · Shared team record</p></header>
 <div class="wrap">
 <div class="stats">
@@ -38,24 +57,97 @@ small{color:#667}
 <button class="add" onclick="add()">Add order now</button>
 <p><small>Food only, beverage only, or both — room number is the only must.</small></p></div>
 <div class="card"><h3>📊 Orders per day</h3><div id="perday"></div></div><div class="card"><h3>📋 Today's orders</h3><div id="list">Loading…</div></div>
+<div class="card"><button id="signOut">Sign out on this phone</button></div>
 </div>
 <script>
-const DB="https://daily-breakage-tracker-default-rtdb.firebaseio.com/breakage/roomservice";
+const DB="https://breakage-tracker-default-rtdb.firebaseio.com/roomservice";
+const API_KEY="AIzaSyBZoxH7jACJms9YfUhF6UbkY5dfRsPzSx4";
+const ADMIN_UID="iBhiLtObzJTmufQMgdkkV1sQfXO2";
 let orders={};
+let idToken=null, refreshTok=localStorage.getItem("aylaRoomRT")||null, expAt=0, uid=null;
+const $=id=>document.getElementById(id);
 const esc=s=>String(s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-async function load(){try{let r=await fetch(DB+".json");orders=await r.json()||{};render()}catch(e){document.getElementById('list').textContent='Connection problem — retrying…'}}
-function render(){let today=new Date().toLocaleDateString('en-CA');let items=Object.entries(orders).filter(([k,v])=>v.date===today).sort((a,b)=>b[1].ts-a[1].ts);
-let served=items.filter(([k,v])=>v.served);let avg=served.length?Math.round(served.reduce((a,[k,v])=>a+(v.servedTs-v.ts)/60000,0)/served.length):0;
-sTotal.textContent=items.length;sServed.textContent=served.length;sWait.textContent=items.length-served.length;sAvg.textContent=avg;
-let byDay={};Object.values(orders).forEach(v=>{byDay[v.date]=(byDay[v.date]||0)+1});document.getElementById('perday').innerHTML=Object.entries(byDay).sort().reverse().slice(0,14).map(([d,n])=>`<div style='display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid #eef'><span>${d}</span><b>${n} orders</b></div>`).join('')||'No data yet';document.getElementById('list').innerHTML=items.length?items.map(([k,v])=>{let mins=v.served?Math.round((v.servedTs-v.ts)/60000):Math.round((Date.now()-v.ts)/60000);
-let badge=v.served?`<span class="badge ok">Served ${esc(v.served)} · ${mins} min</span>`:mins>30?`<span class="badge late">⚠ Waiting ${mins} min</span>`:mins>20?`<span class="badge wait">Waiting ${mins} min</span>`:`<span class="badge wait">Waiting ${mins} min</span>`;
-return `<div class="order ${v.served?'done':''}">${v.served?'':`<button class="serve" onclick="serve('${k}')">✓ Served</button>`}<b>Room ${esc(v.room)}</b> <small>${esc(v.time)}</small><br>${v.food?'🍽 '+esc(v.food)+'<br>':''}${v.bev?'🥤 '+esc(v.bev)+'<br>':''}${v.note?'⚠ '+esc(v.note)+'<br>':''}${v.taken?'<small>Taken by: '+esc(v.taken)+'</small><br>':''}${v.server?'<small>Served by: '+esc(v.server)+'</small><br>':''}${badge}</div>`}).join(''):'No orders today yet.'}
-async function add(){let room=roomEl(),food=v('food'),bev=v('bev');
-if(!room||(!food&&!bev)){alert('Room number and food or beverage needed');return}
-let now=new Date();let r=await fetch(DB+".json",{method:"POST",body:JSON.stringify({room,food,bev,taken:v('taken'),server:v('server'),note:v('note'),date:now.toLocaleDateString('en-CA'),time:now.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}),ts:Date.now()})});
-if(!r.ok){alert('Could not save — check connection');return}
-document.getElementById('food').value='';document.getElementById('bev').value='';load()}
-function v(id){return document.getElementById(id).value.trim()}function roomEl(){return v('room')}
-async function serve(k){let now=new Date();await fetch(DB+"/"+k+".json",{method:"PATCH",body:JSON.stringify({served:now.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}),servedTs:Date.now()})});load()}
-load();setInterval(load,10000);
+function showLogin(msg){$("login").classList.remove("hidden"); if(msg)$("loginMsg").textContent=msg}
+function hideLogin(){$("login").classList.add("hidden"); $("loginMsg").textContent=""}
+async function refreshToken(){
+ if(!refreshTok) throw new Error("noauth");
+ const r=await fetch("https://securetoken.googleapis.com/v1/token?key="+API_KEY,{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:"grant_type=refresh_token&refresh_token="+encodeURIComponent(refreshTok)});
+ if(!r.ok){localStorage.removeItem("aylaRoomRT");refreshTok=null;throw new Error("auth")}
+ const d=await r.json(); idToken=d.id_token; refreshTok=d.refresh_token; uid=d.user_id||null; localStorage.setItem("aylaRoomRT",refreshTok);
+ expAt=Date.now()+(Number(d.expires_in)-120)*1000;
+}
+async function signIn(email,password){
+ const r=await fetch("https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key="+API_KEY,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({email:email,password:password,returnSecureToken:true})});
+ if(!r.ok){const e=await r.json().catch(()=>({}));throw new Error((e&&e.error&&e.error.message)||"SIGNIN_FAILED")}
+ const d=await r.json(); idToken=d.idToken; refreshTok=d.refreshToken; uid=d.localId||null; localStorage.setItem("aylaRoomRT",refreshTok);
+ expAt=Date.now()+(Number(d.expiresIn)-120)*1000;
+}
+async function api(path,opts){
+ if(!idToken||Date.now()>expAt) await refreshToken();
+ const build=()=>DB+path+(path.indexOf("?")>-1?"&":"?")+"auth="+encodeURIComponent(idToken);
+ let r=await fetch(build(),opts);
+ if(r.status===401){ await refreshToken(); r=await fetch(build(),opts) }
+ return r;
+}
+async function load(){
+ try{
+  const r=await api(".json");
+  if(!r.ok) throw new Error("read");
+  orders=await r.json()||{};
+  render();
+ }catch(e){
+  if(String(e.message)==="auth"||String(e.message)==="noauth") showLogin("Session expired. Sign in again.");
+  else $("list").textContent="Connection problem — retrying…";
+ }
+}
+function render(){
+ let today=new Date().toLocaleDateString('en-CA');
+ let items=Object.entries(orders).filter(([k,v])=>v.date===today).sort((a,b)=>b[1].ts-a[1].ts);
+ let served=items.filter(([k,v])=>v.served);
+ let avg=served.length?Math.round(served.reduce((a,[k,v])=>a+(v.servedTs-v.ts)/60000,0)/served.length):0;
+ $("sTotal").textContent=items.length;$("sServed").textContent=served.length;$("sWait").textContent=items.length-served.length;$("sAvg").textContent=avg;
+ let byDay={};Object.values(orders).forEach(v=>{byDay[v.date]=(byDay[v.date]||0)+1});
+ $("perday").innerHTML=Object.entries(byDay).sort().reverse().slice(0,14).map(([d,n])=>`<div style='display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid #eef'><span>${d}</span><b>${n} orders</b></div>`).join('')||'No data yet';
+ const canServe=uid===ADMIN_UID;
+ $("list").innerHTML=items.length?items.map(([k,v])=>{
+  let mins=v.served?Math.round((v.servedTs-v.ts)/60000):Math.round((Date.now()-v.ts)/60000);
+  let badge=v.served?`<span class="badge ok">Served ${esc(v.served)} · ${mins} min</span>`:mins>30?`<span class="badge late">⚠ Waiting ${mins} min</span>`:mins>20?`<span class="badge wait">Waiting ${mins} min</span>`:`<span class="badge wait">Waiting ${mins} min</span>`;
+  const serveBtn=(!v.served&&canServe)?`<button class="serve" onclick="serve('${k}')">✓ Served</button>`:'';
+  return `<div class="order ${v.served?'done':''}">${serveBtn}<b>Room ${esc(v.room)}</b> <small>${esc(v.time)}</small><br>${v.food?'🍽 '+esc(v.food)+'<br>':''}${v.bev?'🥤 '+esc(v.bev)+'<br>':''}${v.note?'⚠ '+esc(v.note)+'<br>':''}${v.taken?'<small>Taken by: '+esc(v.taken)+'</small><br>':''}${v.server?'<small>Served by: '+esc(v.server)+'</small><br>':''}${badge}</div>`
+ }).join(''):'No orders today yet.';
+}
+function v(id){return $(id).value.trim()}
+function roomEl(){return v('room')}
+async function add(){
+ let room=roomEl(),food=v('food'),bev=v('bev');
+ if(!room||(!food&&!bev)){alert('Room number and food or beverage needed');return}
+ let now=new Date();
+ let r=await api(".json",{method:"POST",body:JSON.stringify({room:room,food:food,bev:bev,taken:v('taken'),server:v('server'),note:v('note'),date:now.toLocaleDateString('en-CA'),time:now.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}),ts:Date.now()})});
+ if(!r.ok){alert('Could not save — check connection');return}
+ $("food").value='';$("bev").value='';$("note").value='';$("room").value='';load();
+}
+async function serve(k){
+ if(uid!==ADMIN_UID){alert("Only the admin can mark an order served.");return}
+ let now=new Date();
+ const r=await api("/"+k+".json",{method:"PATCH",body:JSON.stringify({served:now.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}),servedTs:Date.now()})});
+ if(!r.ok)alert("The database refused this change.");
+ load();
+}
+$("signOut").onclick=()=>{localStorage.removeItem("aylaRoomRT");refreshTok=null;idToken=null;uid=null;orders={};render();showLogin("Signed out on this phone.")};
+$("loginForm").onsubmit=async e=>{e.preventDefault();
+ $("loginMsg").textContent="Signing in…";
+ try{
+  await signIn($("loginEmail").value.trim(),$("loginPassword").value);
+  $("loginPassword").value="";hideLogin();await load();
+ }catch(err){
+  const m=String(err.message||"");
+  $("loginMsg").textContent=/INVALID_LOGIN_CREDENTIALS|EMAIL_NOT_FOUND|INVALID_PASSWORD|MISSING_PASSWORD/.test(m)?"Wrong email or password.":/TOO_MANY_ATTEMPTS/.test(m)?"Too many tries. Wait a minute and try again.":"Could not sign in. Check the connection.";
+ }};
+render();
+(async function boot(){
+ if(refreshTok){
+  try{ await refreshToken(); hideLogin(); await load(); }catch(e){ showLogin("Please sign in."); }
+ } else { showLogin(""); }
+ setInterval(()=>{ if(idToken) load(); },10000);
+})();
 </script></body></html>
