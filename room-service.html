@@ -37,7 +37,7 @@ small{color:#667}
 <div><label>Served by</label><input id="server" placeholder="Name"></div></div>
 <button class="add" onclick="add()">Add order now</button>
 <p><small>Food only, beverage only, or both — room number is the only must.</small></p></div>
-<div class="card"><h3>📋 Today's orders</h3><div id="list">Loading…</div></div>
+<div class="card"><h3>📊 Orders per day</h3><div id="perday"></div></div><div class="card"><h3>📋 Today's orders</h3><div id="list">Loading…</div></div>
 </div>
 <script>
 const DB="https://daily-breakage-tracker-default-rtdb.firebaseio.com/breakage/roomservice";
@@ -47,7 +47,7 @@ async function load(){try{let r=await fetch(DB+".json");orders=await r.json()||{
 function render(){let today=new Date().toLocaleDateString('en-CA');let items=Object.entries(orders).filter(([k,v])=>v.date===today).sort((a,b)=>b[1].ts-a[1].ts);
 let served=items.filter(([k,v])=>v.served);let avg=served.length?Math.round(served.reduce((a,[k,v])=>a+(v.servedTs-v.ts)/60000,0)/served.length):0;
 sTotal.textContent=items.length;sServed.textContent=served.length;sWait.textContent=items.length-served.length;sAvg.textContent=avg;
-document.getElementById('list').innerHTML=items.length?items.map(([k,v])=>{let mins=v.served?Math.round((v.servedTs-v.ts)/60000):Math.round((Date.now()-v.ts)/60000);
+let byDay={};Object.values(orders).forEach(v=>{byDay[v.date]=(byDay[v.date]||0)+1});document.getElementById('perday').innerHTML=Object.entries(byDay).sort().reverse().slice(0,14).map(([d,n])=>`<div style='display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid #eef'><span>${d}</span><b>${n} orders</b></div>`).join('')||'No data yet';document.getElementById('list').innerHTML=items.length?items.map(([k,v])=>{let mins=v.served?Math.round((v.servedTs-v.ts)/60000):Math.round((Date.now()-v.ts)/60000);
 let badge=v.served?`<span class="badge ok">Served ${esc(v.served)} · ${mins} min</span>`:mins>30?`<span class="badge late">⚠ Waiting ${mins} min</span>`:mins>20?`<span class="badge wait">Waiting ${mins} min</span>`:`<span class="badge wait">Waiting ${mins} min</span>`;
 return `<div class="order ${v.served?'done':''}">${v.served?'':`<button class="serve" onclick="serve('${k}')">✓ Served</button>`}<b>Room ${esc(v.room)}</b> <small>${esc(v.time)}</small><br>${v.food?'🍽 '+esc(v.food)+'<br>':''}${v.bev?'🥤 '+esc(v.bev)+'<br>':''}${v.taken?'<small>Taken by: '+esc(v.taken)+'</small><br>':''}${v.server?'<small>Served by: '+esc(v.server)+'</small><br>':''}${badge}</div>`}).join(''):'No orders today yet.'}
 async function add(){let room=roomEl(),food=v('food'),bev=v('bev');
