@@ -15,8 +15,8 @@ function chair(x,z,ry=0){let gr=new THREE.Group();let s=new THREE.Mesh(new THREE
 function arm(x,z){box(.9,.7,.9,x,.35,z,0x222a35);box(.9,.8,.2,x,.8,z+.45,0x222a35)}
 function carpet(){let cv=document.createElement('canvas');cv.width=512;cv.height=512;let x=cv.getContext('2d');let cols=['#7fa08f','#cbb98a','#e6dcc0','#5f8577','#b89a68'];for(let i=0;i<40;i++){x.fillStyle=cols[i%5];x.beginPath();for(let px=0;px<=512;px+=8)x.lineTo(px,i*14+Math.sin(px/60+i)*10);x.lineTo(512,512);x.lineTo(0,512);x.fill()}let t=new THREE.CanvasTexture(cv);t.wrapS=t.wrapT=THREE.RepeatWrapping;t.repeat.set(3,7);let m=new THREE.Mesh(new THREE.BoxGeometry(20,.15,45.77),new THREE.MeshStandardMaterial({map:t}));m.position.y=-.07;g.add(m)}
 function room(){carpet();box(20,6,.3,0,3,-22.9,0xe9e1d2);box(20,1.1,.35,0,.55,-22.85,0x2a1a10);
-for(let s of[-1,1]){box(.3,6,45.77,s*10,3,0,0xe9e1d2);for(let i=0;i<6;i++)box(.7,6,1.6,s*9.7,3,-19+i*7.6,0x2a1a10)}
-box(20,.3,45.77,0,6.1,0,0xf2ead8);
+for(let s of[-1,1]){box(.3,2.2,45.77,s*10,1.1,0,0xe9e1d2);for(let i=0;i<6;i++)box(.7,6,1.6,s*9.7,3,-19+i*7.6,0x2a1a10)}
+
 for(let i=0;i<4;i++){let z=-16+i*10;cyl(.08,1,0,z,0x333333);let ch=new THREE.Mesh(new THREE.SphereGeometry(.85,16,12),new THREE.MeshStandardMaterial({color:0xffe9b0,emissive:0xffcc66,emissiveIntensity:.7}));ch.position.set(0,4.7,z);g.add(ch)}
 box(10,.8,3.5,0,.4,-20.5,0xc9a227);box(6,3,.2,0,3.4,-22.6,0xbfd9e8)}
 function build(n){if(g)sc.remove(g);g=new THREE.Group();sc.add(g);room();
