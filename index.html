@@ -92,8 +92,10 @@ const ITEMS={
 const $=id=>document.getElementById(id);
 const DB="https://breakage-tracker-default-rtdb.firebaseio.com";
 const API_KEY="AIzaSyBZoxH7jACJms9YfUhF6UbkY5dfRsPzSx4";
+const ADMIN_UID="iBhiLtObzJTmufQMgdkkV1sQfXO2";
+const STAFF_UID="vUBcf3ueNjZhEUwWweXTTSpzf9d2";
 let entries=[];
-let idToken=null, refreshTok=localStorage.getItem("aylaRT")||null, expAt=0;
+let idToken=null, refreshTok=localStorage.getItem("aylaRT")||null, expAt=0, uid=null;
 
 function showLogin(msg){$("login").classList.remove("hidden"); if(msg)$("loginMsg").textContent=msg}
 function hideLogin(){$("login").classList.add("hidden"); $("loginMsg").textContent=""}
@@ -102,13 +104,13 @@ async function refreshToken(){
  if(!refreshTok) throw new Error("noauth");
  const r=await fetch("https://securetoken.googleapis.com/v1/token?key="+API_KEY,{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:"grant_type=refresh_token&refresh_token="+encodeURIComponent(refreshTok)});
  if(!r.ok){ localStorage.removeItem("aylaRT"); refreshTok=null; throw new Error("auth") }
- const d=await r.json(); idToken=d.id_token; refreshTok=d.refresh_token; localStorage.setItem("aylaRT",refreshTok);
+ const d=await r.json(); idToken=d.id_token; refreshTok=d.refresh_token; uid=d.user_id||null; localStorage.setItem("aylaRT",refreshTok);
  expAt=Date.now()+(Number(d.expires_in)-120)*1000;
 }
 async function signIn(email,password){
  const r=await fetch("https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key="+API_KEY,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({email:email,password:password,returnSecureToken:true})});
  if(!r.ok){const e=await r.json().catch(()=>({})); throw new Error((e&&e.error&&e.error.message)||"SIGNIN_FAILED")}
- const d=await r.json(); idToken=d.idToken; refreshTok=d.refreshToken; localStorage.setItem("aylaRT",refreshTok);
+ const d=await r.json(); idToken=d.idToken; refreshTok=d.refreshToken; uid=d.localId||null; localStorage.setItem("aylaRT",refreshTok);
  expAt=Date.now()+(Number(d.expiresIn)-120)*1000;
 }
 async function api(path,opts){
@@ -151,9 +153,10 @@ function render(){
  const m=entries.filter(e=>(e.date||"").startsWith(month));
  $("monthQty").textContent=m.reduce((s,e)=>s+e.qty,0);
  $("monthCost").textContent=money(m.reduce((s,e)=>s+e.qty*e.cost,0));
- $("list").innerHTML=entries.length?[...entries].reverse().map(e=>`<div class="entry"><button class="del" onclick="delEntry('${e._key}')">Delete</button><b>${e.qty} × ${esc(e.item)}</b><div class="meta">${e.date} • ${esc(e.outlet)} • ${esc(e.classification)}<br>Total cost: ${money(e.qty*e.cost)}${e.reason?" • "+esc(e.reason):""}<br>Reported by ${esc(e.by)}</div></div>`).join(""):'<div class="empty">No breakage recorded yet.</div>';
+ const canDelete=uid===ADMIN_UID;
+ $("list").innerHTML=entries.length?[...entries].reverse().map(e=>`<div class="entry">${canDelete?`<button class="del" onclick="delEntry('${e._key}')">Delete</button>`:""}<b>${e.qty} × ${esc(e.item)}</b><div class="meta">${e.date} • ${esc(e.outlet)} • ${esc(e.classification)}<br>Total cost: ${money(e.qty*e.cost)}${e.reason?" • "+esc(e.reason):""}<br>Reported by ${esc(e.by)}</div></div>`).join(""):'<div class="empty">No breakage recorded yet.</div>';
 }
-window.delEntry=async key=>{if(confirm('Delete this entry?')){await api('/breakage/'+key+'.json',{method:'DELETE'});await loadShared()}};
+window.delEntry=async key=>{if(uid!==ADMIN_UID){alert("Only the admin can delete entries.");return}if(confirm('Delete this entry?')){const r=await api('/breakage/'+key+'.json',{method:'DELETE'});if(!r.ok)alert("The database refused this delete.");await loadShared()}};
 $("form").onsubmit=e=>{e.preventDefault();
  const entry={id:Date.now().toString(),date:$("date").value,time:new Date().toTimeString().slice(0,5),outlet:$("outlet").value,classification:$("classification").value,item:$("item").value,qty:+$("qty").value,cost:+($("cost").value||0),reason:$("reason").value.trim(),by:$("by").value.trim()};
  localStorage.setItem("aylaBreakageBy",entry.by); save(entry);
@@ -173,7 +176,7 @@ $("copyBtn").onclick=async()=>{
  const text=`Daily Breakage — ${today}\n`+(t.length?t.map(e=>`${e.outlet}: ${e.qty} × ${e.item} (${e.classification}) — ${e.by}`).join("\n"):"No breakage recorded today.");
  try{await navigator.clipboard.writeText(text);$("msg").textContent="Summary copied ✓ Paste it in WhatsApp or email."}
  catch(e){$("msg").textContent=text}};
-$("signOut").onclick=()=>{localStorage.removeItem("aylaRT");refreshTok=null;idToken=null;entries=[];render();showLogin("Signed out on this phone.")};
+$("signOut").onclick=()=>{localStorage.removeItem("aylaRT");refreshTok=null;idToken=null;uid=null;entries=[];render();showLogin("Signed out on this phone.")};
 $("loginForm").onsubmit=async e=>{e.preventDefault();
  $("loginMsg").textContent="Signing in…";
  try{
