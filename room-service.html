@@ -1,24 +1,61 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Room Service Tracker — Ayla</title>
-<style>body{font-family:system-ui;margin:0;background:#0b1f3a;color:#fff}header{padding:16px;text-align:center}h1{color:#d4af37;margin:0}.card{background:#fff;color:#111;border-radius:16px;padding:16px;margin:12px}input{width:100%;padding:12px;margin:6px 0;border:1px solid #ccc;border-radius:10px;box-sizing:border-box}button{background:#d4af37;border:0;padding:14px;width:100%;border-radius:12px;font-weight:700}.order{border-bottom:1px solid #eee;padding:10px 0}.wait{color:#b45309}.late{color:#dc2626;font-weight:700}</style></head>
-<body><header><h1>Room Service Tracker</h1><p>Ayla Grand Hotel — shared team record</p></header>
-<div class="card"><h3>Add order</h3>
-<input id="room" placeholder="Room number" inputmode="numeric">
-<input id="food" placeholder="Food order">
-<input id="bev" placeholder="Beverage order"><input id="taken" placeholder="Taken by (name)"><input id="server" placeholder="Served by (name)">
-<button onclick="add()">Add order now</button></div>
-<div class="card"><h3>Daily summary</h3><div id="summary">Loading…</div></div><div class="card"><h3>Today's orders</h3><div id="list">Loading…</div></div>
+<title>Room Service Tracker — Ayla Grand Hotel</title>
+<style>
+*{box-sizing:border-box}body{font-family:-apple-system,system-ui,sans-serif;margin:0;background:#f6f3ec;color:#14213d}
+header{background:linear-gradient(135deg,#0b1f3a,#14365e);color:#fff;padding:22px 16px;text-align:center}
+header h1{margin:0;color:#d4af37;font-size:26px;letter-spacing:.5px}header p{margin:6px 0 0;opacity:.85;font-size:14px}
+.wrap{max-width:720px;margin:auto;padding:12px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:12px 0}
+.stat{background:#fff;border-radius:14px;padding:12px 6px;text-align:center;box-shadow:0 2px 8px #0001}
+.stat b{font-size:22px;display:block}.stat span{font-size:11px;color:#667;text-transform:uppercase}
+.card{background:#fff;border-radius:18px;padding:18px;margin:12px 0;box-shadow:0 2px 10px #0001}
+.card h3{margin:0 0 12px}
+label{font-size:13px;font-weight:600;color:#445}
+input{width:100%;padding:13px;margin:5px 0 12px;border:1.5px solid #dde;border-radius:12px;font-size:16px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+button.add{background:linear-gradient(135deg,#d4af37,#b8912a);color:#0b1f3a;border:0;padding:16px;width:100%;border-radius:14px;font-weight:800;font-size:16px}
+.order{border:1px solid #eef;border-left:5px solid #d4af37;border-radius:12px;padding:12px;margin:10px 0}
+.order.done{border-left-color:#22c55e;opacity:.85}
+.badge{display:inline-block;padding:3px 9px;border-radius:99px;font-size:12px;font-weight:700}
+.wait{background:#fef3c7;color:#92400e}.late{background:#fee2e2;color:#991b1b}.ok{background:#dcfce7;color:#166534}
+.serve{background:#0b1f3a;color:#fff;border:0;padding:10px 18px;border-radius:10px;font-weight:700;float:right}
+small{color:#667}
+</style></head><body>
+<header><h1>Room Service Tracker</h1><p>Ayla Grand Hotel · Shared team record</p></header>
+<div class="wrap">
+<div class="stats">
+<div class="stat"><b id="sTotal">0</b><span>Orders</span></div>
+<div class="stat"><b id="sServed">0</b><span>Served</span></div>
+<div class="stat"><b id="sWait">0</b><span>Waiting</span></div>
+<div class="stat"><b id="sAvg">0</b><span>Avg min</span></div>
+</div>
+<div class="card"><h3>➕ Add order</h3>
+<label>Room number *</label><input id="room" inputmode="numeric" placeholder="e.g. 412">
+<label>Food order</label><input id="food" placeholder="Food only is fine">
+<label>Beverage order</label><input id="bev" placeholder="Beverage only is fine">
+<div class="row"><div><label>Taken by</label><input id="taken" placeholder="Name"></div>
+<div><label>Served by</label><input id="server" placeholder="Name"></div></div>
+<button class="add" onclick="add()">Add order now</button>
+<p><small>Food only, beverage only, or both — room number is the only must.</small></p></div>
+<div class="card"><h3>📋 Today's orders</h3><div id="list">Loading…</div></div>
+</div>
 <script>
 const DB="https://daily-breakage-tracker-default-rtdb.firebaseio.com/breakage/roomservice";
 let orders={};
-async function load(){let r=await fetch(DB+".json");orders=await r.json()||{};render()}
-function render(){let today=new Date().toISOString().slice(0,10);let items=Object.entries(orders).filter(([k,v])=>v.date===today).sort((a,b)=>b[1].ts-a[1].ts);
-let served=items.filter(([k,v])=>v.served);let avg=served.length?Math.round(served.reduce((a,[k,v])=>a+(v.servedTs-v.ts)/60000,0)/served.length):0;document.getElementById('summary').innerHTML=`Orders today: <b>${items.length}</b><br>Served: <b>${served.length}</b> &nbsp; Waiting: <b>${items.length-served.length}</b><br>Average delivery: <b>${avg} min</b>`;document.getElementById('list').innerHTML=items.length?items.map(([k,v])=>{let mins=v.served?Math.round((v.servedTs-v.ts)/60000):Math.round((Date.now()-v.ts)/60000);let cls=!v.served&&mins>30?'late':!v.served&&mins>20?'wait':'';
-return `<div class="order"><b>Room ${v.room}</b> — ${v.time}<br>${v.food?'🍽 '+v.food+'<br>':''}${v.bev?'🥤 '+v.bev+'<br>':''}${v.taken?'Taken by: '+v.taken+'<br>':''}${v.server?'Served by: '+v.server+'<br>':''}<span class="${cls}">${v.served?'Served '+v.served+' ('+mins+' min)':'Waiting '+mins+' min'}</span>${v.served?'':` <button style="width:auto;padding:8px" onclick="serve('${k}')">Served</button>`}</div>`}).join(''):'No orders today yet.'}
-async function add(){let room=document.getElementById('room').value.trim(),food=document.getElementById('food').value.trim(),bev=document.getElementById('bev').value.trim(),taken=document.getElementById('taken').value.trim(),server=document.getElementById('server').value.trim();
+const esc=s=>String(s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function load(){try{let r=await fetch(DB+".json");orders=await r.json()||{};render()}catch(e){document.getElementById('list').textContent='Connection problem — retrying…'}}
+function render(){let today=new Date().toLocaleDateString('en-CA');let items=Object.entries(orders).filter(([k,v])=>v.date===today).sort((a,b)=>b[1].ts-a[1].ts);
+let served=items.filter(([k,v])=>v.served);let avg=served.length?Math.round(served.reduce((a,[k,v])=>a+(v.servedTs-v.ts)/60000,0)/served.length):0;
+sTotal.textContent=items.length;sServed.textContent=served.length;sWait.textContent=items.length-served.length;sAvg.textContent=avg;
+document.getElementById('list').innerHTML=items.length?items.map(([k,v])=>{let mins=v.served?Math.round((v.servedTs-v.ts)/60000):Math.round((Date.now()-v.ts)/60000);
+let badge=v.served?`<span class="badge ok">Served ${esc(v.served)} · ${mins} min</span>`:mins>30?`<span class="badge late">⚠ Waiting ${mins} min</span>`:mins>20?`<span class="badge wait">Waiting ${mins} min</span>`:`<span class="badge wait">Waiting ${mins} min</span>`;
+return `<div class="order ${v.served?'done':''}">${v.served?'':`<button class="serve" onclick="serve('${k}')">✓ Served</button>`}<b>Room ${esc(v.room)}</b> <small>${esc(v.time)}</small><br>${v.food?'🍽 '+esc(v.food)+'<br>':''}${v.bev?'🥤 '+esc(v.bev)+'<br>':''}${v.taken?'<small>Taken by: '+esc(v.taken)+'</small><br>':''}${v.server?'<small>Served by: '+esc(v.server)+'</small><br>':''}${badge}</div>`}).join(''):'No orders today yet.'}
+async function add(){let room=roomEl(),food=v('food'),bev=v('bev');
 if(!room||(!food&&!bev)){alert('Room number and food or beverage needed');return}
-let now=new Date();await fetch(DB+".json",{method:"POST",body:JSON.stringify({room,food,bev,taken,server,date:now.toISOString().slice(0,10),time:now.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}),ts:Date.now()})});
+let now=new Date();let r=await fetch(DB+".json",{method:"POST",body:JSON.stringify({room,food,bev,taken:v('taken'),server:v('server'),date:now.toLocaleDateString('en-CA'),time:now.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}),ts:Date.now()})});
+if(!r.ok){alert('Could not save — check connection');return}
 document.getElementById('food').value='';document.getElementById('bev').value='';load()}
+function v(id){return document.getElementById(id).value.trim()}function roomEl(){return v('room')}
 async function serve(k){let now=new Date();await fetch(DB+"/"+k+".json",{method:"PATCH",body:JSON.stringify({served:now.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}),servedTs:Date.now()})});load()}
 load();setInterval(load,10000);
 </script></body></html>
